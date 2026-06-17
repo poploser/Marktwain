@@ -23,3 +23,8 @@ Pick a folder (or make a new one). That's your Project. It's made up entirely of
 | ⌘+(+/-) | Make the Editor Text Bigger/Smaller |
 | ⌘+B | Insert Bold Markdown Syntax |
 | ⌘+I | Insert Italic Markdown Syntax | 
+
+### Other Usage Notes
+- If you set the status of a file to "Note", the file will not compile and export as part of an outline or manuscript.
+- Exporting to a Manuscript compiles all of the content and none of the metadata. You can choose to include filenames as titles in the compile. 
+- Exporting to an Outline compiles all of the filenames as titles and summaries for each file. 
