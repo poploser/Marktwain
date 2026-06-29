@@ -213,6 +213,9 @@ struct TodoListView: View {
     @Binding var todo: String
     @State private var tasks: [TodoItem] = []
     @State private var newTaskText: String = ""
+    @State private var editingIndex: Int?
+    @State private var editingText: String = ""
+    @State private var hoveredIndex: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -228,11 +231,22 @@ struct TodoListView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Text(task.text)
-                            .font(.system(size: 13))
-                            .foregroundStyle(task.done ? .secondary : .primary)
-                            .strikethrough(task.done)
-                            .lineLimit(1)
+                        if editingIndex == index {
+                            TextField("Edit task", text: $editingText)
+                                .font(.system(size: 13))
+                                .textFieldStyle(.plain)
+                                .onSubmit { commitEdit() }
+                                .onExitCommand { cancelEdit() }
+                        } else {
+                            Text(task.text)
+                                .font(.system(size: 13))
+                                .foregroundStyle(task.done ? .secondary : .primary)
+                                .strikethrough(task.done)
+                                .lineLimit(hoveredIndex == index ? nil : 2)
+                                .onHover { hovering in
+                                    hoveredIndex = hovering ? index : (hoveredIndex == index ? nil : hoveredIndex)
+                                }
+                        }
 
                         Spacer()
 
@@ -241,6 +255,9 @@ struct TodoListView: View {
                             .foregroundStyle(.quaternary)
                     }
                     .contextMenu {
+                        Button("Edit Task") {
+                            startEdit(at: index)
+                        }
                         Button("Delete Task", role: .destructive) {
                             deleteTask(at: index)
                         }
@@ -255,6 +272,7 @@ struct TodoListView: View {
             .scrollContentBackground(.hidden)
             .background(Color(nsColor: .controlBackgroundColor))
             .frame(maxHeight: .infinity)
+            .scrollIndicators(.visible)
 
             HStack(spacing: 6) {
                 Image(systemName: "plus.circle")
@@ -281,6 +299,7 @@ struct TodoListView: View {
         let trimmed = newTaskText.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         tasks.append(TodoItem(text: trimmed, done: false))
+        sortTasks()
         syncToTodo()
         newTaskText = ""
     }
@@ -288,7 +307,15 @@ struct TodoListView: View {
     private func toggleTask(at index: Int) {
         guard index < tasks.count else { return }
         tasks[index].done.toggle()
+        sortTasks()
         syncToTodo()
+    }
+
+    private func sortTasks() {
+        tasks.sort { a, b in
+            if a.done != b.done { return !a.done }
+            return false
+        }
     }
 
     private func deleteTask(at index: Int) {
@@ -296,6 +323,29 @@ struct TodoListView: View {
         tasks.remove(at: index)
         syncToTodo()
     }
+    
+    private func startEdit(at index: Int) {
+        guard index < tasks.count else { return }
+        editingIndex = index
+        editingText = tasks[index].text
+    }
+
+    private func commitEdit() {
+        guard let idx = editingIndex else { return }
+        let trimmed = editingText.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty {
+            tasks[idx].text = trimmed
+            syncToTodo()
+        }
+        editingIndex = nil
+        editingText = ""
+    }
+
+    private func cancelEdit() {
+        editingIndex = nil
+        editingText = ""
+    }
+
 
     private func syncToTodo() {
         todo = TodoItem.serialize(tasks)
@@ -335,9 +385,11 @@ struct SyntaxEditor: NSViewRepresentable {
     var font: NSFont
     var lineHeightMultiple: CGFloat
     var isDarkMode: Bool
+    var typewriterMode: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, lineHeightMultiple: lineHeightMultiple, font: font, isDarkMode: isDarkMode)
+        Coordinator(text: $text, lineHeightMultiple: lineHeightMultiple, font:
+font, isDarkMode: isDarkMode, typewriterMode: typewriterMode)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -409,6 +461,16 @@ struct SyntaxEditor: NSViewRepresentable {
             }
         }
 
+        if context.coordinator.typewriterMode != typewriterMode {
+            context.coordinator.typewriterMode = typewriterMode
+            if typewriterMode {
+                let coordinator = context.coordinator
+                DispatchQueue.main.async {
+                    coordinator.centerCursor()
+                }
+            }
+        }
+        
         if context.coordinator.lineHeightMultiple != lineHeightMultiple {
             context.coordinator.lineHeightMultiple = lineHeightMultiple
             textView.textStorage?.invalidateAttributes(in: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
@@ -489,15 +551,18 @@ struct SyntaxEditor: NSViewRepresentable {
         var lineHeightMultiple: CGFloat
         var font: NSFont
         var isDarkMode: Bool
+        var typewriterMode: Bool
 
         private var boldObserver: Any?
         private var italicObserver: Any?
 
-        init(text: Binding<String>, lineHeightMultiple: CGFloat, font: NSFont, isDarkMode: Bool) {
+        init(text: Binding<String>, lineHeightMultiple: CGFloat, font: NSFont,
+isDarkMode: Bool, typewriterMode: Bool) {
             self.text = text
             self.lineHeightMultiple = lineHeightMultiple
             self.font = font
             self.isDarkMode = isDarkMode
+            self.typewriterMode = typewriterMode
             super.init()
             setupObservers()
         }
@@ -522,18 +587,24 @@ struct SyntaxEditor: NSViewRepresentable {
 
             if selectedRange.length == 0 {
                 let insertText = prefix + suffix
-                ts.beginEditing()
-                ts.replaceCharacters(in: selectedRange, with: insertText)
-                ts.endEditing()
-                tv.setSelectedRange(NSRange(location: selectedRange.location + prefix.count, length: 0))
+                if tv.shouldChangeText(in: selectedRange, replacementString: insertText) {
+                    ts.beginEditing()
+                    ts.replaceCharacters(in: selectedRange, with: insertText)
+                    ts.endEditing()
+                    tv.didChangeText()
+                    tv.setSelectedRange(NSRange(location: selectedRange.location + prefix.count, length: 0))
+                }
             } else {
                 let selectedText = ts.attributedSubstring(from: selectedRange).string
                 let newText = prefix + selectedText + suffix
-                ts.beginEditing()
-                ts.replaceCharacters(in: selectedRange, with: newText)
-                SyntaxEditor.dimMarkdown(in: ts, fullRange: NSRange(location: 0, length: ts.length), isDarkMode: isDarkMode)
-                ts.endEditing()
-                tv.setSelectedRange(NSRange(location: selectedRange.location, length: newText.count))
+                if tv.shouldChangeText(in: selectedRange, replacementString: newText) {
+                    ts.beginEditing()
+                    ts.replaceCharacters(in: selectedRange, with: newText)
+                    SyntaxEditor.dimMarkdown(in: ts, fullRange: NSRange(location: 0, length: ts.length), isDarkMode: isDarkMode)
+                    ts.endEditing()
+                    tv.didChangeText()
+                    tv.setSelectedRange(NSRange(location: selectedRange.location, length: newText.count))
+                }
             }
 
             isUpdating = true
@@ -548,8 +619,35 @@ struct SyntaxEditor: NSViewRepresentable {
             isUpdating = false
             let fullRange = NSRange(location: 0, length: ts.length)
             ts.beginEditing()
-            SyntaxEditor.dimMarkdown(in: ts, fullRange: fullRange, isDarkMode: isDarkMode)
+            SyntaxEditor.dimMarkdown(in: ts, fullRange: fullRange, isDarkMode:
+isDarkMode)
             ts.endEditing()
+            centerCursor()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            centerCursor()
+        }
+
+        func centerCursor() {
+            guard typewriterMode, let tv = textView,
+                  let scrollView = tv.enclosingScrollView else { return }
+            let selectedRange = tv.selectedRange()
+            let glyphRange = tv.layoutManager?.glyphRange(forCharacterRange:
+selectedRange, actualCharacterRange: nil) ?? NSRange(location: 0, length: 0)
+            let glyphIndex = glyphRange.location
+            let lineRect = tv.layoutManager?.lineFragmentRect(forGlyphAt:
+glyphIndex, effectiveRange: nil) ?? .zero
+            let visibleRect = scrollView.contentView.bounds
+            let targetOrigin = NSPoint(
+                x: 0,
+                y: lineRect.midY - visibleRect.height / 2
+            )
+            let docHeight = tv.bounds.height
+            let clampedY = max(0, min(targetOrigin.y, max(0, docHeight -
+visibleRect.height)))
+            scrollView.contentView.bounds.origin = NSPoint(x: 0, y: clampedY)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
         func layoutManager(
@@ -706,6 +804,7 @@ struct ContentView: View {
     @AppStorage("editorMargin") private var editorMargin: Double = 8
     @AppStorage("editorLineSpacing") private var editorLineSpacing: Double = 1.0
     @AppStorage("isDarkMode") private var isDarkMode: Bool = false
+    @AppStorage("typewriterMode") private var typewriterMode: Bool = false
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     @State private var showExportSheet = false
@@ -739,12 +838,13 @@ struct ContentView: View {
         return trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.count
     }
 
-    private var toolbarTitle: String {
-        if let root = rootURL {
-            let projectName = root.lastPathComponent
-            return "Marktwain / \(projectName)"
-        }
-        return "Marktwain"
+    private var styledTitle: AttributedString {
+        var attrTitle = AttributedString("Marktwain / ")
+        attrTitle.font = .system(size: 13, weight: .bold)
+        var projectName = AttributedString(rootURL?.lastPathComponent ?? "")
+        projectName.font = .system(size: 13, weight: .regular)
+        attrTitle.append(projectName)
+        return attrTitle
     }
 
     private var displayFilename: String {
@@ -858,7 +958,12 @@ struct ContentView: View {
         } detail: {
             detailContent
         }
-        .navigationTitle(toolbarTitle)
+        .navigationTitle("")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Text(styledTitle)
+            }
+        }
     }
 
     private var sidebarContent: some View {
@@ -915,13 +1020,11 @@ struct ContentView: View {
                         .padding(.horizontal, 12)
                     }
 
-                    Divider()
-
                     HStack(spacing: 16) {
                         Button {
                             startInlineNewFile()
                         } label: {
-                            Image(systemName: "plus.rectangle.fill")
+                            Image(systemName: "plus.circle.fill")
                                 .font(.system(size: 14))
                         }
                         .buttonStyle(.plain)
@@ -961,14 +1064,18 @@ struct ContentView: View {
                             appBackground
                                 .ignoresSafeArea()
 
-                            SyntaxEditor(text: $editorText, font: editorNSFont, lineHeightMultiple: editorLineSpacing, isDarkMode: isDarkMode)
+                            SyntaxEditor(text: $editorText, font: editorNSFont,
+lineHeightMultiple: editorLineSpacing, isDarkMode: isDarkMode, typewriterMode:
+typewriterMode)
                                 .padding(EdgeInsets(top: 4, leading: effectiveMargin, bottom: 4, trailing: effectiveMargin))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .onChange(of: editorText) { autoSave() }
                         }
                     } else {
                         HStack(spacing: 0) {
-                            SyntaxEditor(text: $editorText, font: editorNSFont, lineHeightMultiple: editorLineSpacing, isDarkMode: isDarkMode)
+                            SyntaxEditor(text: $editorText, font: editorNSFont,
+lineHeightMultiple: editorLineSpacing, isDarkMode: isDarkMode, typewriterMode:
+typewriterMode)
                                 .padding(EdgeInsets(top: 4, leading: editorMargin, bottom: 4, trailing: editorMargin))
                                 .frame(minWidth: 300)
                                 .onChange(of: editorText) { autoSave() }
@@ -983,7 +1090,6 @@ struct ContentView: View {
                             Rectangle()
                                 .fill(Color(nsColor: .separatorColor))
                                 .frame(width: 1)
-                                .padding(.vertical, 4)
                                 .overlay(
                                     Rectangle()
                                         .fill(Color.clear)
@@ -999,11 +1105,21 @@ struct ContentView: View {
                                         )
                                 )
 
-                            MetadataPanel(
-                                metadata: $metadata,
-                                filename: displayFilename,
-                                onFilenameChange: { newName in renameCurrentFile(to: newName) }
-                            )
+                            VStack(spacing: 0) {
+                                Rectangle()
+                                    .fill(Color(nsColor: .separatorColor))
+                                    .frame(height: 1)
+
+                                MetadataPanel(
+                                    metadata: $metadata,
+                                    filename: displayFilename,
+                                    onFilenameChange: { newName in renameCurrentFile(to: newName) }
+                                )
+
+                                Rectangle()
+                                    .fill(Color(nsColor: .separatorColor))
+                                    .frame(height: 1)
+                            }
                             .frame(width: metadataWidth)
                         }
                     }
@@ -1014,6 +1130,7 @@ struct ContentView: View {
                         editorMargin: $editorMargin,
                         editorLineSpacing: $editorLineSpacing,
                         isDarkMode: $isDarkMode,
+                        typewriterMode: $typewriterMode,
                         isFullscreen: isFullscreen,
                         wordCount: wordCount,
                         onToggleFullscreen: {
@@ -1104,6 +1221,11 @@ struct ContentView: View {
         NotificationCenter.default.addObserver(forName: Notification.Name("toggleDarkMode"), object: nil, queue: .main) { _ in
             isDarkMode.toggle()
         }
+        
+        NotificationCenter.default.addObserver(forName:
+Notification.Name("toggleTypewriter"), object: nil, queue: .main) { _ in
+            typewriterMode.toggle()
+        }
 
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { notification in
             if let window = notification.object as? NSWindow {
@@ -1125,6 +1247,12 @@ struct ContentView: View {
                 }
                 rootURL = folderURL
                 files = loadContents(of: folderURL)
+
+                if let firstFile = files.first(where: { !$0.isDirectory }) {
+                    loadFile(at: firstFile.url)
+                } else {
+                    createNewFile(named: "Chapter 1", in: folderURL)
+                }
             }
         case .failure(let error):
             print("Import error: \(error)")
@@ -1308,6 +1436,7 @@ struct SettingsBar: View {
     @Binding var editorMargin: Double
     @Binding var editorLineSpacing: Double
     @Binding var isDarkMode: Bool
+    @Binding var typewriterMode: Bool
     let isFullscreen: Bool
     let wordCount: Int
     let onToggleFullscreen: () -> Void
@@ -1394,18 +1523,28 @@ struct SettingsBar: View {
                     .font(.system(size: 12))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isDarkMode ? Color.accentColor : Color.secondary)
             .help(isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode")
+            
+            Button {
+                typewriterMode.toggle()
+            } label: {
+                Image(systemName: "paragraph")
+                    .font(.system(size: 12))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(typewriterMode ? Color.accentColor : Color.secondary)
+            .help("Typewriter Mode")
 
             Button {
                 onToggleFullscreen()
             } label: {
-                Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                Image(systemName: isFullscreen ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
                     .font(.system(size: 12))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help(isFullscreen ? "Exit Full Screen" : "Enter Full Screen")
+            .foregroundStyle(isFullscreen ? Color.accentColor : Color.secondary)
+            .help(isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -1545,8 +1684,6 @@ struct MetadataPanel: View {
                     }
             }
 
-            Divider()
-
             VStack(alignment: .leading, spacing: 4) {
                 Label("Status", systemImage: "flag")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1574,7 +1711,7 @@ struct MetadataPanel: View {
                 Label("To Do", systemImage: "checklist")
                     .font(.caption).foregroundStyle(.secondary)
                 TodoListView(todo: $metadata.todo)
-                    .frame(minHeight: 60, maxHeight: 100, alignment: .topLeading)
+                    .frame(minHeight: 80, maxHeight: 140, alignment: .topLeading)
                     .padding(6)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
             }
@@ -1584,11 +1721,11 @@ struct MetadataPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $metadata.notes)
                     .font(.system(size: 13))
-                    .frame(minHeight: 60, maxHeight: 100)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(RoundedRectangle(cornerRadius:
+6).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
             }
 
-            Spacer()
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor))
