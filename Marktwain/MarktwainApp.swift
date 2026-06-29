@@ -64,6 +64,13 @@ struct MarktwainApp: App {
                     NotificationCenter.default.post(name: Notification.Name("toggleDarkMode"), object: nil)
                 }
                 .keyboardShortcut("l", modifiers: .command)
+                
+                Button("Typewriter Mode") {
+                    NotificationCenter.default.post(name:
+Notification.Name("toggleTypewriter"), object: nil)
+                }
+                .keyboardShortcut("t", modifiers: .command)
+
             }
         }
     }
